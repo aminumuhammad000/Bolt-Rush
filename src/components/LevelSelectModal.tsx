@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useMemo } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppTheme } from '../constants/theme';
 import { getBoardShapeForLevel } from '../utils/puzzleTemplates';
+
+const MIN_DISPLAY_LEVELS = 1000;
 
 interface LevelSelectModalProps {
   visible: boolean;
@@ -41,8 +43,11 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
   const lockedBg = isDark ? 'rgba(15, 23, 42, 0.55)' : 'rgba(226, 232, 240, 0.85)';
   const unlockedBg = isDark ? 'rgba(51, 65, 85, 0.7)' : '#F1F5F9';
 
-  const totalToShow = Math.max(12, Math.ceil((bestLevel + 3) / 4) * 4);
-  const levels = Array.from({ length: totalToShow }, (_, i) => i + 1);
+  const totalToShow = Math.max(MIN_DISPLAY_LEVELS, Math.ceil((bestLevel + 20) / 20) * 20);
+  const levels = useMemo(
+    () => Array.from({ length: totalToShow }, (_, i) => i + 1),
+    [totalToShow]
+  );
 
   return (
     <View style={[styles.backdrop, { backgroundColor: theme.overlayBackdrop }]}>
@@ -59,7 +64,7 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
           <View>
             <Text style={[styles.title, { color: textColor }]}>Select Level</Text>
             <Text style={[styles.subtitle, { color: subColor }]}>
-              Unlocked up to Level {bestLevel}
+              1,000+ Levels • Unlocked up to {bestLevel}
             </Text>
           </View>
           <Pressable
@@ -71,19 +76,24 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
           </Pressable>
         </View>
 
-        <ScrollView
+        <FlatList
+          data={levels}
+          keyExtractor={(item) => String(item)}
+          numColumns={4}
           style={styles.scroll}
           contentContainerStyle={styles.grid}
+          columnWrapperStyle={styles.columnRow}
           showsVerticalScrollIndicator={false}
-        >
-          {levels.map((lvl) => {
+          initialNumToRender={24}
+          maxToRenderPerBatch={24}
+          windowSize={7}
+          renderItem={({ item: lvl }) => {
             const isUnlocked = lvl <= bestLevel;
             const isCurrent = lvl === currentLevel;
             const shapeName = SHAPE_LABELS[getBoardShapeForLevel(lvl)] ?? 'Puzzle';
 
             return (
               <Pressable
-                key={lvl}
                 disabled={!isUnlocked}
                 onPress={() => {
                   onSelectLevel(lvl);
@@ -123,12 +133,15 @@ export const LevelSelectModal: React.FC<LevelSelectModalProps> = ({
                     </Text>
                   </>
                 ) : (
-                  <Ionicons name="lock-closed" size={16} color={subColor} />
+                  <>
+                    <Ionicons name="lock-closed" size={13} color={subColor} />
+                    <Text style={[styles.cellLockedNum, { color: subColor }]}>{lvl}</Text>
+                  </>
                 )}
               </Pressable>
             );
-          })}
-        </ScrollView>
+          }}
+        />
       </View>
     </View>
   );
@@ -176,13 +189,14 @@ const styles = StyleSheet.create({
     maxHeight: 340,
   },
   grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: 8,
     paddingBottom: 4,
   },
+  columnRow: {
+    gap: 8,
+  },
   cell: {
-    width: '22.8%',
+    flex: 1,
     aspectRatio: 1,
     borderRadius: 12,
     borderWidth: 1.5,
@@ -193,6 +207,11 @@ const styles = StyleSheet.create({
   cellNumber: {
     fontSize: 16,
     fontWeight: '800',
+  },
+  cellLockedNum: {
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 2,
   },
   cellShape: {
     fontSize: 9,

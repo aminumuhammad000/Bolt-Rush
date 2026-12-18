@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { create } from 'zustand';
 import {
+  DEFAULT_HINTS_PER_LEVEL,
   DEFAULT_UNDOS_PER_LEVEL,
   LOGICAL_WIDTH,
   MAX_TRAY_SLOTS,
@@ -16,9 +17,16 @@ import {
   ScrewColorId,
   TrayScrew,
 } from '../types/game';
+import { findBestHintMove, HintMove } from '../utils/hintSolver';
 import { generateLevel, isScrewCovered } from '../utils/levelGenerator';
-import { playSound, setSoundEnabled } from '../utils/sound';
-import { loadProgress, saveOnboardingSeen, saveProgress, saveSoundEnabled } from '../utils/storage';
+import { ensureMusicStarted, playSound, setMusicEnabled, setSoundEnabled } from '../utils/sound';
+import {
+  loadProgress,
+  saveMusicEnabled,
+  saveOnboardingSeen,
+  saveProgress,
+  saveSoundEnabled,
+} from '../utils/storage';
 
 export function getTraySlotCenter(
   slotIndex: number,
@@ -62,10 +70,14 @@ interface GameState {
   clearingIds: string[];
   status: GameStatus;
   soundEnabled: boolean;
+  musicEnabled: boolean;
   hasSeenOnboarding: boolean;
   maxTraySlots: number;
   extraSlotUsed: boolean;
   undosLeft: number;
+  hintsLeft: number;
+  activeHint: HintMove | null;
+  hintMessage: string | null;
   history: MoveSnapshot[];
 
   initGame: () => Promise<void>;
@@ -76,11 +88,15 @@ interface GameState {
   finishPlateFall: (plateId: string) => void;
   undoMove: () => void;
   refillUndos: () => void;
+  requestHint: () => void;
+  refillHints: () => void;
+  clearHintMessage: () => void;
   activateExtraSlot: () => void;
   restartLevel: () => void;
   selectLevel: (targetLevel: number) => void;
   nextLevel: () => void;
   toggleSound: () => void;
+  toggleMusic: () => void;
 }
 
 export const useGameStore = create<GameState>((set, get) => ({
@@ -93,10 +109,14 @@ export const useGameStore = create<GameState>((set, get) => ({
   clearingIds: [],
   status: 'playing',
   soundEnabled: true,
+  musicEnabled: true,
   hasSeenOnboarding: true,
   maxTraySlots: TRAY_SLOTS,
   extraSlotUsed: false,
   undosLeft: DEFAULT_UNDOS_PER_LEVEL,
+  hintsLeft: DEFAULT_HINTS_PER_LEVEL,
+  activeHint: null,
+  hintMessage: null,
   history: [],
 
   initGame: async () => {
@@ -105,6 +125,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const bestLevel = saved.bestLevel;
     const plates = generateLevel(level);
     setSoundEnabled(saved.soundEnabled);
+    setMusicEnabled(saved.musicEnabled);
 
     set({
       initialized: true,
@@ -116,10 +137,14 @@ export const useGameStore = create<GameState>((set, get) => ({
       clearingIds: [],
       status: 'playing',
       soundEnabled: saved.soundEnabled,
+      musicEnabled: saved.musicEnabled,
       hasSeenOnboarding: saved.hasSeenOnboarding,
       maxTraySlots: TRAY_SLOTS,
       extraSlotUsed: false,
       undosLeft: DEFAULT_UNDOS_PER_LEVEL,
+      hintsLeft: DEFAULT_HINTS_PER_LEVEL,
+      activeHint: null,
+      hintMessage: null,
       history: [],
     });
   },
@@ -138,6 +163,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (isScrewCovered(screw, plate.layer, state.plates)) return;
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    ensureMusicStarted();
     playSound('tap');
 
     // Compute target slot in tray (accounting for current tray + already flying screws)
@@ -186,6 +212,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     set({
       plates: updatedPlates,
       flyingScrews: [...state.flyingScrews, flying],
+      activeHint: null,
+      hintMessage: null,
       history: nextHistory,
     });
   },
@@ -282,6 +310,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     set({
       plates: prev.plates,
       tray: prev.tray,
+      activeHint: null,
+      hintMessage: null,
       history: state.history.slice(0, -1),
       undosLeft: state.undosLeft - 1,
     });
@@ -295,6 +325,58 @@ export const useGameStore = create<GameState>((set, get) => ({
     }));
   },
 
+  requestHint: () => {
+    const state = get();
+    if (
+      state.status !== 'playing' ||
+      state.flyingScrews.length > 0 ||
+      state.clearingIds.length > 0 ||
+      state.hintsLeft <= 0 ||
+      state.activeHint !== null
+    ) {
+      return;
+    }
+
+    const result = findBestHintMove(state.plates, state.tray, state.maxTraySlots);
+    if (result.status === 'found') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      playSound('hint');
+      set({
+        activeHint: result.move,
+        hintsLeft: state.hintsLeft - 1,
+        hintMessage: result.move.tip ?? null,
+      });
+      return;
+    }
+
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    playSound('blocked');
+    const canUndoFromHere = state.history.length > 0;
+    const canAddSlot = !state.extraSlotUsed;
+    let hintMessage = 'No winning moves left — try Restart';
+    if (canAddSlot && canUndoFromHere) {
+      hintMessage = 'No winning moves left — try Undo or +1 Slot';
+    } else if (canAddSlot) {
+      hintMessage = 'No winning moves left — try +1 Slot';
+    } else if (canUndoFromHere) {
+      hintMessage = 'No winning moves left — try Undo or Restart';
+    }
+    set({ hintMessage });
+  },
+
+  refillHints: () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    playSound('boost');
+    set((state) => ({
+      hintsLeft: state.hintsLeft + DEFAULT_HINTS_PER_LEVEL,
+      hintMessage: null,
+    }));
+  },
+
+  clearHintMessage: () => {
+    set({ hintMessage: null });
+  },
+
   activateExtraSlot: () => {
     const state = get();
     if (state.extraSlotUsed) return;
@@ -306,6 +388,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     set({
       maxTraySlots: MAX_TRAY_SLOTS,
       extraSlotUsed: true,
+      activeHint: null,
+      hintMessage: null,
       status: state.status === 'lost' ? 'playing' : state.status,
     });
   },
@@ -322,6 +406,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       maxTraySlots: TRAY_SLOTS,
       extraSlotUsed: false,
       undosLeft: DEFAULT_UNDOS_PER_LEVEL,
+      hintsLeft: DEFAULT_HINTS_PER_LEVEL,
+      activeHint: null,
+      hintMessage: null,
       history: [],
     });
   },
@@ -332,6 +419,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    ensureMusicStarted();
     playSound('tap');
     saveProgress(targetLevel, bestLevel);
     set({
@@ -344,6 +432,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       maxTraySlots: TRAY_SLOTS,
       extraSlotUsed: false,
       undosLeft: DEFAULT_UNDOS_PER_LEVEL,
+      hintsLeft: DEFAULT_HINTS_PER_LEVEL,
+      activeHint: null,
+      hintMessage: null,
       history: [],
     });
   },
@@ -365,6 +456,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       maxTraySlots: TRAY_SLOTS,
       extraSlotUsed: false,
       undosLeft: DEFAULT_UNDOS_PER_LEVEL,
+      hintsLeft: DEFAULT_HINTS_PER_LEVEL,
+      activeHint: null,
+      hintMessage: null,
       history: [],
     });
   },
@@ -375,6 +469,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     saveSoundEnabled(next);
     if (next) playSound('tap');
     set({ soundEnabled: next });
+  },
+
+  toggleMusic: () => {
+    const next = !get().musicEnabled;
+    setMusicEnabled(next);
+    saveMusicEnabled(next);
+    playSound('tap');
+    set({ musicEnabled: next });
   },
 
   dismissOnboarding: () => {

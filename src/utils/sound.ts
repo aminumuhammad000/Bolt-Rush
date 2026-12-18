@@ -9,12 +9,27 @@ export type SoundEffect =
   | 'lose'
   | 'undo'
   | 'boost'
+  | 'hint'
   | 'blocked';
 
 let audioCtx: AudioContext | null = null;
 let isSoundEnabled = true;
+let isMusicEnabled = true;
 let nativeModeConfigured = false;
 const nativePlayers: Partial<Record<SoundEffect, AudioPlayer>> = {};
+
+// Background music state
+const MUSIC_STEP_MS = 450;
+// Soft, relaxing C major / A minor pentatonic puzzle melody (Hz)
+const MUSIC_MELODY_HZ = [
+  261.63, 329.63, 392.0, 523.25,
+  440.0, 392.0, 329.63, 293.66,
+  220.0, 261.63, 329.63, 392.0,
+  349.23, 329.63, 293.66, 261.63,
+];
+let webMusicTimer: ReturnType<typeof setInterval> | null = null;
+let webMusicStep = 0;
+let nativeMusicPlayer: AudioPlayer | null = null;
 
 export function setSoundEnabled(enabled: boolean): void {
   isSoundEnabled = enabled;
@@ -101,6 +116,10 @@ function triggerWebEffect(ctx: AudioContext, effect: SoundEffect): void {
       break;
     case 'blocked':
       playTone(ctx, 190, 130, 0.075, 'square', 0.06);
+      break;
+    case 'hint':
+      playTone(ctx, 660, 660, 0.08, 'sine', 0.14, 0);
+      playTone(ctx, 987.77, 987.77, 0.14, 'sine', 0.16, 0.07);
       break;
   }
 }
@@ -211,6 +230,10 @@ const NATIVE_TONE_SPECS: Record<SoundEffect, ToneSpec[]> = {
     { freqStart: 880, freqEnd: 880, durationSec: 0.16, delaySec: 0.1, amp: 0.38 },
   ],
   blocked: [{ freqStart: 190, freqEnd: 130, durationSec: 0.08, amp: 0.28 }],
+  hint: [
+    { freqStart: 660, freqEnd: 660, durationSec: 0.08, delaySec: 0, amp: 0.34 },
+    { freqStart: 987.77, freqEnd: 987.77, durationSec: 0.14, delaySec: 0.07, amp: 0.38 },
+  ],
 };
 
 async function playNativeEffect(effect: SoundEffect): Promise<void> {
@@ -258,6 +281,128 @@ export function playSound(effect: SoundEffect): void {
     }
 
     playNativeEffect(effect).catch(() => {});
+  } catch {
+    // Ignore audio errors gracefully
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ambient Puzzle Background Music (Web Audio + Native Looping WAV)
+// ---------------------------------------------------------------------------
+function startWebMusicLoop(): void {
+  if (webMusicTimer !== null) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const playNextNote = () => {
+    if (!isMusicEnabled) return;
+    const c = getAudioContext();
+    if (!c || c.state !== 'running') return;
+
+    const freq = MUSIC_MELODY_HZ[webMusicStep % MUSIC_MELODY_HZ.length];
+    webMusicStep++;
+    // Soft marimba-like sine tone + subtle octave harmonic
+    playTone(c, freq, freq, 0.42, 'sine', 0.042, 0);
+    if (webMusicStep % 4 === 1) {
+      playTone(c, freq * 0.5, freq * 0.5, 0.85, 'triangle', 0.028, 0);
+    }
+  };
+
+  if (ctx.state === 'suspended') {
+    ctx.resume().then(playNextNote).catch(() => {});
+  } else {
+    playNextNote();
+  }
+
+  webMusicTimer = setInterval(playNextNote, MUSIC_STEP_MS);
+}
+
+function stopWebMusicLoop(): void {
+  if (webMusicTimer !== null) {
+    clearInterval(webMusicTimer);
+    webMusicTimer = null;
+  }
+}
+
+async function startNativeMusicLoop(): Promise<void> {
+  if (!nativeModeConfigured) {
+    nativeModeConfigured = true;
+    await setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+  }
+  if (!nativeMusicPlayer) {
+    const stepSec = MUSIC_STEP_MS / 1000;
+    const tones: ToneSpec[] = [];
+    MUSIC_MELODY_HZ.forEach((freq, idx) => {
+      tones.push({
+        freqStart: freq,
+        freqEnd: freq,
+        durationSec: stepSec * 0.92,
+        delaySec: idx * stepSec,
+        amp: 0.14,
+      });
+      if (idx % 4 === 0) {
+        tones.push({
+          freqStart: freq * 0.5,
+          freqEnd: freq * 0.5,
+          durationSec: stepSec * 1.8,
+          delaySec: idx * stepSec,
+          amp: 0.09,
+        });
+      }
+    });
+    const uri = buildWavDataUri(tones);
+    nativeMusicPlayer = createAudioPlayer({ uri });
+    nativeMusicPlayer.loop = true;
+  }
+  nativeMusicPlayer.play();
+}
+
+function stopNativeMusicLoop(): void {
+  try {
+    nativeMusicPlayer?.pause();
+  } catch {
+    // Ignore pause errors
+  }
+}
+
+export function setMusicEnabled(enabled: boolean): void {
+  isMusicEnabled = enabled;
+  try {
+    if (Platform.OS === 'web') {
+      if (enabled) {
+        startWebMusicLoop();
+      } else {
+        stopWebMusicLoop();
+      }
+      return;
+    }
+
+    if (enabled) {
+      startNativeMusicLoop().catch(() => {});
+    } else {
+      stopNativeMusicLoop();
+    }
+  } catch {
+    // Ignore audio errors gracefully
+  }
+}
+
+/**
+ * Called on user interaction (e.g. tapping a bolt) so Web browsers that
+ * block audio before a user gesture resume background music seamlessly.
+ */
+export function ensureMusicStarted(): void {
+  if (!isMusicEnabled) return;
+  try {
+    if (Platform.OS === 'web') {
+      const ctx = getAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      if (webMusicTimer === null) {
+        startWebMusicLoop();
+      }
+    }
   } catch {
     // Ignore audio errors gracefully
   }

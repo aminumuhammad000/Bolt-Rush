@@ -75,6 +75,9 @@ export const InfoModal: React.FC<InfoModalProps> = ({
               • Undo: Reverts your last move (2 free per level, refillable).
             </Text>
             <Text style={[styles.itemText, { color: subColor }]}>
+              • Hint: Highlights the next winning bolt when you get stuck.
+            </Text>
+            <Text style={[styles.itemText, { color: subColor }]}>
               • +1 Slot: Expands the tray from 6 to 7 slots for the level.
             </Text>
           </View>

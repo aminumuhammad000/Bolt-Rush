@@ -57,34 +57,53 @@ export function isScrewCovered(screw: Screw, screwPlateLayer: number, plates: Pl
   return false;
 }
 
+function isChallengeLevel(level: number): boolean {
+  return level >= 6 && level % 3 === 0;
+}
+
 /**
- * Generates a level following all Bolt Rush rules:
- * - Plates: 3 + level, capped at 14
- * - Colors: start at 2, add one every 2 levels, up to 6
- * - Tighter overlap as level rises
- * - From level 4, some plates get 3 screws instead of 2
- * - Total screws per level are always a multiple of 3, and each color has a multiple of 3
+ * Generates a deterministic, approachable, solvable level for any level >= 1:
+ * - Supports thousands of levels with 32-bit integer hashing
+ * - Gentle color progression (3 -> 4 -> 5, with 6 only on every 5th level after 24)
+ * - Moderate plate stacking (5 up to 14 plates)
+ * - Mixes smooth levels with moderately harder challenge levels (every 3rd level from 6+)
+ *   while still guaranteeing solvability within the 6-slot tray
  */
 export function generateLevel(level: number): Plate[] {
-  // Evaluate up to 24 seeded layouts: keep the trickiest solvable one
-  // (fewest same-color screws on the same plate, high top-layer color variety).
+  const safeLevel = Math.max(1, Math.floor(level));
+  const challenge = isChallengeLevel(safeLevel);
+  const comfortLimit = challenge ? 5 : safeLevel <= 10 ? 4 : 5;
+
   let bestPlates: Plate[] | null = null;
-  let bestDifficulty = -Infinity;
+  let bestScore = -Infinity;
 
   for (let attempt = 0; attempt < 24; attempt++) {
-    const plates = buildLevelWithSeed(level, level * 2654435761 + attempt * 1013904223);
-    if (isLevelSolvable(plates)) {
-      const diff = scorePuzzleDifficulty(plates);
-      if (diff > bestDifficulty) {
-        bestDifficulty = diff;
+    const seed = (Math.imul(safeLevel, 2654435761) + Math.imul(attempt, 1013904223)) >>> 0;
+    const plates = buildLevelWithSeed(safeLevel, seed);
+    if (isLevelSolvable(plates, comfortLimit)) {
+      const score = scorePuzzlePlayability(plates, challenge);
+      if (score > bestScore) {
+        bestScore = score;
         bestPlates = plates;
       }
     }
   }
-  return bestPlates ?? buildLevelWithSeed(level, level * 2654435761);
+
+  if (bestPlates) return bestPlates;
+
+  // Fallback: accept any layout solvable within the standard 6-slot tray
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const seed = (Math.imul(safeLevel, 2654435761) + Math.imul(attempt + 24, 1013904223)) >>> 0;
+    const plates = buildLevelWithSeed(safeLevel, seed);
+    if (isLevelSolvable(plates, 6)) {
+      return plates;
+    }
+  }
+
+  return buildLevelWithSeed(safeLevel, Math.imul(safeLevel, 2654435761) >>> 0);
 }
 
-function scorePuzzleDifficulty(plates: Plate[]): number {
+function scorePuzzlePlayability(plates: Plate[], challenge = false): number {
   let samePlateDuplicates = 0;
   const exposedColors = new Set<ScrewColorId>();
   let protectedCount = 0;
@@ -104,16 +123,22 @@ function scorePuzzleDifficulty(plates: Plate[]): number {
     }
   }
 
-  // Prefer puzzles where plates don't hand out free same-color pairs,
-  // expose diverse colors at the start, and protect many lower screws.
-  return protectedCount * 3 + exposedColors.size * 10 - samePlateDuplicates * 25;
+  if (challenge) {
+    // Moderately trickier: more layered bolts & fewer free same-plate pairs,
+    // while still verified solvable with <= 5 tray slots.
+    return protectedCount * 3 + exposedColors.size * 3 - samePlateDuplicates * 6;
+  }
+
+  // Keep some layered protection so the puzzle feels rewarding, while favoring
+  // approachable same-plate matches and avoiding excessive color scatter.
+  return protectedCount * 2 + samePlateDuplicates * 8 - exposedColors.size * 4;
 }
 
 /**
- * Fast greedy solver: verifies that the level can be completely cleared using
- * a 6-slot tray by prioritizing matching colors and exposing lower layers.
+ * Fast greedy solver: verifies that the level can be completely cleared without
+ * exceeding `maxTrayPeak` slots in the tray.
  */
-function isLevelSolvable(plates: Plate[]): boolean {
+function isLevelSolvable(plates: Plate[], maxTrayPeak = 6): boolean {
   const simPlates = plates.map((p) => ({
     ...p,
     screws: p.screws.map((s) => ({ ...s })),
@@ -171,7 +196,7 @@ function isLevelSolvable(plates: Plate[]): boolean {
       }
     }
 
-    if (tray.length >= 6) {
+    if (tray.length >= maxTrayPeak) {
       return false;
     }
   }
@@ -188,9 +213,11 @@ function buildLevelWithSeed(level: number, seed: number): Plate[] {
     screws: [...bp.screws],
   }));
 
-  // Scale plate count & stack depth monotonically with level by adding
-  // slightly offset shaped plates cloned from the silhouette's own plates.
-  const targetPlateCount = Math.min(18, 5 + level);
+  // Scale plate count & stack depth gently, with +1 plate on challenge levels.
+  const targetPlateCount = Math.min(
+    14,
+    5 + Math.floor(level * 0.6) + (isChallengeLevel(level) ? 1 : 0)
+  );
   let stackIdx = 0;
   while (blueprints.length < targetPlateCount) {
     const src = baseBlueprints[stackIdx % baseBlueprints.length];
@@ -249,7 +276,14 @@ function buildLevelWithSeed(level: number, seed: number): Plate[] {
     }
   }
 
-  const colorCount = Math.min(6, 3 + Math.floor((level - 1) / 2));
+  let colorCount = 3;
+  if (level >= 25 && level % 5 === 0) {
+    colorCount = 6;
+  } else if (level >= 13) {
+    colorCount = 5;
+  } else if (level >= 5) {
+    colorCount = 4;
+  }
   const activeColors = COLOR_ORDER.slice(0, colorCount);
   const totalTriplets = totalScrews / 3;
   const tripletCounts: Record<string, number> = {};

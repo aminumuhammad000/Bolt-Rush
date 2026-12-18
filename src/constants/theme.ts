@@ -12,6 +12,7 @@ export const MAX_TRAY_SLOTS = 7;
 export const BOOSTER_Y = 496;
 export const BOOSTER_HEIGHT = 38;
 export const DEFAULT_UNDOS_PER_LEVEL = 2;
+export const DEFAULT_HINTS_PER_LEVEL = 2;
 export const SCREW_RADIUS = 16;
 
 export interface ScrewColorPalette {

@@ -12,6 +12,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BaseBoardView } from '../src/components/BaseBoardView';
 import { FlyingScrewOverlay } from '../src/components/FlyingScrewOverlay';
 import { GameOverlay } from '../src/components/GameOverlay';
+import { HintOverlay } from '../src/components/HintOverlay';
 import { InfoModal } from '../src/components/InfoModal';
 import { LevelSelectModal } from '../src/components/LevelSelectModal';
 import { OnboardingOverlay } from '../src/components/OnboardingOverlay';
@@ -42,10 +43,14 @@ export default function BoltRushScreen() {
   const clearingIds = useGameStore((s) => s.clearingIds);
   const status = useGameStore((s) => s.status);
   const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const musicEnabled = useGameStore((s) => s.musicEnabled);
   const hasSeenOnboarding = useGameStore((s) => s.hasSeenOnboarding);
   const maxTraySlots = useGameStore((s) => s.maxTraySlots);
   const extraSlotUsed = useGameStore((s) => s.extraSlotUsed);
   const undosLeft = useGameStore((s) => s.undosLeft);
+  const hintsLeft = useGameStore((s) => s.hintsLeft);
+  const activeHint = useGameStore((s) => s.activeHint);
+  const hintMessage = useGameStore((s) => s.hintMessage);
   const historyLength = useGameStore((s) => s.history.length);
 
   const initGame = useGameStore((s) => s.initGame);
@@ -54,11 +59,15 @@ export default function BoltRushScreen() {
   const finishPlateFall = useGameStore((s) => s.finishPlateFall);
   const undoMove = useGameStore((s) => s.undoMove);
   const refillUndos = useGameStore((s) => s.refillUndos);
+  const requestHint = useGameStore((s) => s.requestHint);
+  const refillHints = useGameStore((s) => s.refillHints);
+  const clearHintMessage = useGameStore((s) => s.clearHintMessage);
   const activateExtraSlot = useGameStore((s) => s.activateExtraSlot);
   const restartLevel = useGameStore((s) => s.restartLevel);
   const selectLevel = useGameStore((s) => s.selectLevel);
   const nextLevel = useGameStore((s) => s.nextLevel);
   const toggleSound = useGameStore((s) => s.toggleSound);
+  const toggleMusic = useGameStore((s) => s.toggleMusic);
   const dismissOnboarding = useGameStore((s) => s.dismissOnboarding);
   const replayOnboarding = useGameStore((s) => s.replayOnboarding);
 
@@ -67,6 +76,14 @@ export default function BoltRushScreen() {
       initGame();
     }
   }, [initialized, initGame]);
+
+  useEffect(() => {
+    if (!hintMessage) return;
+    const timer = setTimeout(() => {
+      clearHintMessage();
+    }, 2600);
+    return () => clearTimeout(timer);
+  }, [hintMessage, clearHintMessage]);
 
   const theme = DARK_THEME;
   const isDark = true;
@@ -84,6 +101,13 @@ export default function BoltRushScreen() {
     flyingScrews.length === 0 &&
     clearingIds.length === 0;
   const canRefillUndo = status === 'playing' && undosLeft === 0;
+  const canHint =
+    status === 'playing' &&
+    hintsLeft > 0 &&
+    activeHint === null &&
+    flyingScrews.length === 0 &&
+    clearingIds.length === 0;
+  const canRefillHint = status === 'playing' && hintsLeft === 0 && activeHint === null;
   const canExtraSlot = status === 'playing' && !extraSlotUsed;
 
   const handleRefillUndo = () => {
@@ -169,6 +193,25 @@ export default function BoltRushScreen() {
                 </Pressable>
 
                 <Pressable
+                  onPress={toggleMusic}
+                  accessibilityLabel="Toggle background music"
+                  style={({ pressed }) => [
+                    styles.iconBtn,
+                    {
+                      backgroundColor: theme.buttonBg,
+                      borderColor: musicEnabled ? theme.topBarBorder : 'rgba(148, 163, 184, 0.14)',
+                      opacity: pressed ? 0.72 : musicEnabled ? 1 : 0.55,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={musicEnabled ? 'musical-notes' : 'musical-notes-outline'}
+                    size={19}
+                    color={musicEnabled ? theme.buttonText : theme.textSecondary}
+                  />
+                </Pressable>
+
+                <Pressable
                   onPress={toggleSound}
                   accessibilityLabel="Toggle sound effects"
                   style={({ pressed }) => [
@@ -249,6 +292,9 @@ export default function BoltRushScreen() {
               />
             ))}
 
+            {/* Hint Highlight & Dead-End Feedback Layer */}
+            <HintOverlay hint={activeHint} message={hintMessage} />
+
             {/* Tray (6 or 7 slots at bottom) */}
             <TrayBar
               tray={tray}
@@ -257,7 +303,7 @@ export default function BoltRushScreen() {
               theme={theme}
             />
 
-            {/* Booster Bar (Undo & +1 Slot) */}
+            {/* Booster Bar (Undo, Hint & +1 Slot) */}
             <View
               style={[
                 styles.boosterBar,
@@ -290,8 +336,36 @@ export default function BoltRushScreen() {
                   size={15}
                   color={theme.buttonText}
                 />
-                <Text style={[styles.boosterText, { color: theme.buttonText }]}>
+                <Text style={[styles.boosterText, { color: theme.buttonText }]} numberOfLines={1}>
                   {undosLeft === 0 ? '+2 Undos' : `Undo (${undosLeft})`}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={hintsLeft === 0 ? refillHints : requestHint}
+                disabled={hintsLeft === 0 ? !canRefillHint : !canHint}
+                accessibilityLabel={hintsLeft === 0 ? 'Get 2 more hints' : 'Show hint for next move'}
+                style={({ pressed }) => [
+                  styles.boosterBtn,
+                  {
+                    backgroundColor: activeHint ? 'rgba(251, 191, 36, 0.22)' : theme.topBarBg,
+                    borderColor: activeHint ? '#FBBF24' : theme.topBarBorder,
+                    opacity:
+                      (hintsLeft === 0 ? !canRefillHint : !canHint) && !activeHint
+                        ? 0.45
+                        : pressed
+                          ? 0.75
+                          : 1,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={hintsLeft === 0 ? 'refresh' : 'bulb'}
+                  size={15}
+                  color={activeHint ? '#FBBF24' : '#FDE047'}
+                />
+                <Text style={[styles.boosterText, { color: theme.buttonText }]} numberOfLines={1}>
+                  {hintsLeft === 0 ? '+2 Hints' : `Hint (${hintsLeft})`}
                 </Text>
               </Pressable>
 
@@ -313,8 +387,8 @@ export default function BoltRushScreen() {
                   size={15}
                   color={theme.buttonText}
                 />
-                <Text style={[styles.boosterText, { color: theme.buttonText }]}>
-                  {extraSlotUsed ? '7 Slots Active' : '+1 Slot'}
+                <Text style={[styles.boosterText, { color: theme.buttonText }]} numberOfLines={1}>
+                  {extraSlotUsed ? '7 Slots' : '+1 Slot'}
                 </Text>
               </Pressable>
             </View>
@@ -476,7 +550,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
     zIndex: 55,
   },
   boosterBtn: {
@@ -487,7 +561,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    paddingHorizontal: 6,
+    gap: 5,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.15,
@@ -495,7 +570,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   boosterText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   progressTrack: {

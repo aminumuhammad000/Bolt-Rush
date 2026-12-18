@@ -41,6 +41,7 @@ Module._load = function (request, parent, isMain) {
 
 const { useGameStore } = require('/tmp/boltrush_test_out/store/gameStore.js');
 const { generateLevel, isScrewCovered } = require('/tmp/boltrush_test_out/utils/levelGenerator.js');
+const { findBestHintMove } = require('/tmp/boltrush_test_out/utils/hintSolver.js');
 
 test('generateLevel produces deterministic, solvable, progressively harder levels', () => {
   let prevPlates = 0;
@@ -200,4 +201,120 @@ test('tray only clears 3 consecutive matching bolts, not non-adjacent ones', asy
   });
   useGameStore.getState().completeScrewFlight('r4');
   assert.equal(useGameStore.getState().clearingIds.length, 3);
+});
+
+test('findBestHintMove solves generated levels step-by-step to completion', () => {
+  for (let lvl = 1; lvl <= 5; lvl++) {
+    let plates = generateLevel(lvl);
+    let tray = [];
+    const totalScrews = plates.reduce((sum, p) => sum + p.screws.length, 0);
+
+    for (let step = 0; step < totalScrews; step++) {
+      const res = findBestHintMove(plates, tray, 6);
+      assert.equal(res.status, 'found', `Level ${lvl} step ${step} should find a hint`);
+      const { plateId, screwId, color } = res.move;
+
+      const plate = plates.find((p) => p.id === plateId);
+      const screw = plate.screws.find((s) => s.id === screwId);
+      assert.equal(isScrewCovered(screw, plate.layer, plates), false, 'Hinted screw must be uncovered');
+
+      plates = plates.map((p) => {
+        if (p.id !== plateId) return p;
+        const nextScrews = p.screws.map((s) => (s.id === screwId ? { ...s, removed: true } : s));
+        return { ...p, screws: nextScrews, fallen: nextScrews.every((s) => s.removed) };
+      });
+
+      tray = [...tray, { id: screwId, color }];
+      for (let i = 0; i <= tray.length - 3; i++) {
+        if (tray[i].color === tray[i + 1].color && tray[i].color === tray[i + 2].color) {
+          tray.splice(i, 3);
+          break;
+        }
+      }
+    }
+
+    assert.equal(tray.length, 0, `Level ${lvl} should end with empty tray`);
+    assert.ok(
+      plates.every((p) => p.screws.every((s) => s.removed)),
+      `Level ${lvl} should clear all screws`
+    );
+  }
+});
+
+test('findBestHintMove detects dead-end states accurately', () => {
+  const plates = [
+    {
+      id: 'p1',
+      layer: 0,
+      x: 50,
+      y: 50,
+      width: 100,
+      height: 100,
+      cornerRadius: 12,
+      falling: false,
+      fallen: false,
+      screws: [
+        { id: 's1', plateId: 'p1', color: 'green', x: 75, y: 100, removed: false },
+      ],
+    },
+  ];
+  // 5 alternating non-matching screws in a 6-slot tray, plus 1 remaining screw that won't match
+  const tray = [
+    { id: 't1', color: 'red' },
+    { id: 't2', color: 'blue' },
+    { id: 't3', color: 'red' },
+    { id: 't4', color: 'blue' },
+    { id: 't5', color: 'red' },
+  ];
+  const res = findBestHintMove(plates, tray, 6);
+  assert.equal(res.status, 'dead_end');
+});
+
+test('useGameStore requestHint highlights uncovered screw, clears on tap, and refills', async () => {
+  await useGameStore.getState().initGame();
+  const initialHints = useGameStore.getState().hintsLeft;
+  assert.ok(initialHints > 0);
+
+  useGameStore.getState().requestHint();
+  const afterHint = useGameStore.getState();
+  assert.ok(afterHint.activeHint, 'activeHint should be populated');
+  assert.equal(afterHint.hintsLeft, initialHints - 1);
+
+  // Calling requestHint again while a hint is already active should not consume another hint
+  useGameStore.getState().requestHint();
+  assert.equal(useGameStore.getState().hintsLeft, initialHints - 1);
+
+  // Tapping the hinted screw clears activeHint
+  const { plateId, screwId } = afterHint.activeHint;
+  useGameStore.getState().tapScrew(plateId, screwId);
+  assert.equal(useGameStore.getState().activeHint, null);
+
+  // Exhaust hints and refill
+  useGameStore.setState({ hintsLeft: 0 });
+  useGameStore.getState().refillHints();
+  assert.equal(useGameStore.getState().hintsLeft, initialHints);
+});
+
+test('generateLevel supports thousands of levels and keeps levels 7 and 9 approachable', () => {
+  for (const lvl of [7, 9, 300, 500, 1000, 2500]) {
+    const platesA = generateLevel(lvl);
+    const platesB = generateLevel(lvl);
+    assert.equal(platesA.length, platesB.length, `Level ${lvl} should be deterministic`);
+
+    const colors = new Set();
+    let totalScrews = 0;
+    for (const p of platesA) {
+      for (const s of p.screws) {
+        colors.add(s.color);
+        totalScrews++;
+      }
+    }
+    assert.equal(totalScrews % 3, 0, `Level ${lvl} screw count must be multiple of 3`);
+    if (lvl === 7 || lvl === 9) {
+      assert.ok(colors.size <= 4, `Level ${lvl} should have <= 4 colors to stay approachable`);
+    }
+
+    const hint = findBestHintMove(platesA, [], 6);
+    assert.equal(hint.status, 'found', `Level ${lvl} should have a valid opening hint`);
+  }
 });
